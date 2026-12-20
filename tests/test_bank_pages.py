@@ -41,6 +41,31 @@ PAST = {
         "A=Bank(5), J=Comb(), B=Bank(8)",
         _sheets("P > N / feed(TB.A) / TB.B > N / with wire(TB[4], LS1): load(R1) / load(R2)"),
     ),
+    # The 0 V lead of the 3-wire sensor ends the row on `sense()`, and the block that it is in
+    # returns to a bank. The terminal that the lead lands on stands at the top of the sheet.
+    "a sensor returned to a bank": """\
+from ferrule import *
+from ferrule.hardware.automationdirect import C0_10DD2E_D
+from ferrule.hardware.generic import PowerSupply, Sensor
+
+with Location("Panel"):
+    L, N = Rail.supply("L", neutral="N", volts="120vac")
+    PE = Rail("PE", earth=True)
+    PS = PowerSupply("PS1", volts_in="120vac", volts_out="24vdc").pin(Earth, PE)
+    V24, V0 = PS.pos("24vdc"), PS.neg("0vdc")
+    PLC = C0_10DD2E_D("PLC1").pin({("C1", "0V"): V0, "24vdc": V24, Earth: PE}).spare(
+        "C2", "C0", "V1", "V2", "X2", "X3", "X4", "X5", "X6", "X7", "X8",
+        "Y1", "Y2", "Y3", "Y4", "Y5", "Y6", "ETH",
+    )
+    TB = Strip("TB1", N=Bank(3))
+    PX = Sensor("PX1")
+with Sheet("Power"):
+    with power(L, ret=N):        load(PS)
+    with power(V0):              feed(TB.N)
+with Sheet("Inputs"):
+    with power(V24, ret=TB.N):
+        with wire(PX):           sense(PLC.x[1])
+""",
 }
 DRAWINGS = {**BANKS, **COMBS, **PAST}
 
@@ -96,6 +121,19 @@ def test_the_pages_of_a_random_bank_match_the_wiring(first: int) -> None:
 @pytest.mark.parametrize("name", sorted({**BANKS, **PAST}))
 def test_the_check_reports_each_line_lost_at_a_bank(name: str) -> None:
     assert lost_lines(_built(DRAWINGS[name])) == []
+
+
+@pytest.mark.parametrize("style", sorted(STYLES))
+def test_a_return_stub_names_the_terminal_that_its_wire_lands_on(style: str) -> None:
+    """The 0 V lead of the sensor lands on TB1:1, so the stub under it names that terminal."""
+    built = _built(DRAWINGS["a sensor returned to a bank"])
+    names = {
+        name
+        for page in package(built, STYLES[style]).pages
+        for stub in page.placed.grid.stubs
+        for name in stub.to.names
+    }
+    assert TerminalId("TB1", "1") in names
 
 
 _TWO_BANKS = _drawing(

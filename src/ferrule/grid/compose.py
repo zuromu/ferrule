@@ -2632,9 +2632,20 @@ class _Composer:
             for point in sorted({p.point for p in returns if p.point is not None}):
                 ports = tuple(p for p in returns if p.point == point)
                 # On an `iec` page, the stub gives the terminal that `ret=` names, because a block
-                # without loads has no right rail.
+                # without loads has no right rail. The far end of each wire that the stub draws
+                # counts too: the line ends at a name of it.
                 named = self.named_returns if self.one_return else frozenset()
-                screws = self.screws.lands([p.pin for p in ports if p.pin is not None], None, named)
+                fars = {
+                    far
+                    for p in ports
+                    if p.pin is not None
+                    for w, ends in on.get(point, ())
+                    if p.pin in ends
+                    if (far := self.screws.far(w, p.pin)) is not None
+                }
+                screws = self.screws.lands(
+                    [p.pin for p in ports if p.pin is not None], None, named | fars
+                )
                 to = Port(None, point, tuple(screws))
                 found.append(stub(returned, "return", ports, to))
         return tuple(found)
