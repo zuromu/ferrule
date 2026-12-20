@@ -594,6 +594,40 @@ def test_build_goes_on_when_it_cannot_remove_an_old_page(
     assert (tmp_path / "panel.wires.csv").exists()
 
 
+def test_build_writes_the_files_it_can_when_one_is_locked(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    path = tmp_path / "panel.py"
+    path.write_text(rows(1, 2, 3), encoding="utf-8")
+    assert main(["build", str(path)]) == 0
+    capsys.readouterr()
+    # A file open in another program, such as Excel, refuses the write.
+    locked = tmp_path / "panel.wires.csv"
+    locked.write_text("stale", encoding="utf-8")
+    for file in tmp_path.glob("panel.*"):
+        if file not in (locked, path):
+            file.unlink()
+    write_text = Path.write_text
+
+    def writing(
+        self: Path,
+        data: str,
+        encoding: str | None = None,
+        errors: str | None = None,
+        newline: str | None = None,
+    ) -> int:
+        if self == locked:
+            raise PermissionError(13, "Permission denied")
+        return write_text(self, data, encoding=encoding, errors=errors, newline=newline)
+
+    monkeypatch.setattr(Path, "write_text", writing)
+    assert main(["build", str(path)]) == 1
+    out = capsys.readouterr().out
+    assert "panel.wires.csv (Permission denied). Close the program that has it open" in out
+    # Every file after the locked one is still written.
+    assert (tmp_path / "panel.bom.csv").exists()
+
+
 def test_an_error_of_the_pages_marks_the_pages_and_not_the_lists(tmp_path: Path) -> None:
     path = tmp_path / "panel.py"
     tags = [f"LS{n}" for n in range(1, 31)]

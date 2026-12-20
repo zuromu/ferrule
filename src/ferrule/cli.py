@@ -29,8 +29,9 @@ Each command prints every finding as a diagnostic with its source line and
 caret, then a count. `--concise` prints one line per finding instead,
 `file:line:col: level[code]: message`, and `--json` prints the findings'
 structure. The exit code is 1 when there are errors, page errors included,
-or warnings with `--strict`. It is 2 when the file does not exist, and 0
-otherwise. An info never changes it.
+or warnings with `--strict`, or when a file of the build could not be
+written. It is 2 when the file does not exist, and 0 otherwise. An info
+never changes it.
 """
 
 from __future__ import annotations
@@ -42,6 +43,7 @@ import os
 import re
 import sys
 from pathlib import Path
+from typing import TextIO
 
 from ferrule.bom import bom_csv
 from ferrule.build import build
@@ -85,11 +87,12 @@ def main(argv: list[str] | None = None) -> int:
     pages = package(built, style.style)
     findings = [*style.findings, *built.findings, *pages.findings]
     _print_findings(findings, args.form)
+    wrote = True
     if args.command == "build":
-        _write_outputs(built, pages, style.style, file, args.out, quiet=args.form == "json")
+        wrote = _write_outputs(built, pages, style.style, file, args.out, quiet=args.form == "json")
     errors = any(f.level == "error" for f in findings)
     warnings = any(f.level == "warning" for f in findings)
-    return 1 if errors or (args.strict and warnings) else 0
+    return 1 if errors or (args.strict and warnings) or not wrote else 0
 
 
 def _parser() -> argparse.ArgumentParser:
@@ -166,8 +169,10 @@ def _print_findings(findings: list[Finding], form: str) -> None:
 
 def _write_outputs(
     built: BuiltProject, pages: Package, style: Style, file: Path, out: Path | None, *, quiet: bool
-) -> None:
+) -> bool:
+    """Write the lock, the pages and the lists. Return whether every file was written."""
     stream = sys.stderr if quiet else sys.stdout
+    wrote = True
     lock = lock_path(file)
     if built.errors:
         # A build with an error could lock numbers on points that the error left wrong.
@@ -176,13 +181,20 @@ def _write_outputs(
             "Fix the errors, and the next build adds the new numbers.",
             file=stream,
         )
-    elif write_lock(built, lock):
-        added = count(len(new_numbers(built)), "new number")
-        if picked := new_terminals(built):
-            added += f", {count(len(picked), 'new terminal')}"
-        if chains := new_chains(built):
-            added += f", {count(len(chains), 'new chain')}"
-        print(f"Wrote {_shown(str(lock))}: {added}.", file=stream)
+    else:
+        try:
+            changed = write_lock(built, lock)
+        except OSError as error:
+            _could_not_write(lock, error, stream)
+            wrote = False
+        else:
+            if changed:
+                added = count(len(new_numbers(built)), "new number")
+                if picked := new_terminals(built):
+                    added += f", {count(len(picked), 'new terminal')}"
+                if chains := new_chains(built):
+                    added += f", {count(len(chains), 'new chain')}"
+                print(f"Wrote {_shown(str(lock))}: {added}.", file=stream)
     folder = out if out is not None else file.resolve().parent
     folder.mkdir(parents=True, exist_ok=True)
     files = {
@@ -198,10 +210,17 @@ def _write_outputs(
     }
     for name, text in files.items():
         target = folder / name
-        if not target.exists() or target.read_text(encoding="utf-8") != text:
+        try:
+            if target.exists() and target.read_text(encoding="utf-8") == text:
+                continue
             target.write_text(text, encoding="utf-8", newline="\n")
-            marked = ", marked not clean" if notes.get(name, built.not_clean_note) else ""
-            print(f"Wrote {_shown(str(target))}{marked}.", file=stream)
+        except OSError as error:
+            # A program that has the file open, such as Excel, refuses the write.
+            _could_not_write(target, error, stream)
+            wrote = False
+            continue
+        marked = ", marked not clean" if notes.get(name, built.not_clean_note) else ""
+        print(f"Wrote {_shown(str(target))}{marked}.", file=stream)
     # A reader would take a page that only an earlier build had for a page of this build.
     page_file = re.compile(re.escape(file.stem) + r"\.page-\d+(\.\d+)?\.svg")
     for old in sorted(folder.iterdir()):
@@ -217,6 +236,16 @@ def _write_outputs(
             )
         else:
             print(f"Removed {_shown(str(old))}. This drawing has no such page.", file=stream)
+    return wrote
+
+
+def _could_not_write(target: Path, error: OSError, stream: TextIO) -> None:
+    """Say that *target* was not written, and why."""
+    print(
+        f"Could not write {_shown(str(target))} ({error.strerror}). "
+        "Close the program that has it open, and build again.",
+        file=stream,
+    )
 
 
 def _shown(path: str) -> str:
